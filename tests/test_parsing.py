@@ -226,11 +226,13 @@ def test_get_mail_html_body_degrades_on_a_charset_python_cannot_decode(imap):
 # that removed <style> and <script> blocks and every other tag rescanned to the end of
 # the body from each "<style" or "<" that was never closed, so the time grew with the
 # square of the body and one hostile message stalled every read of it. The single-pass
-# replacements must keep the old output exactly, so they are checked against the old
-# regexes on tricky markup and on thousands of generated strings.
-def _strip_html_the_old_way(html: str) -> str:
-    text = re.sub(r"<style[^>]*>.*?</style>", "", html, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<script[^>]*>.*?</script>", "", text, flags=re.DOTALL | re.IGNORECASE)
+# replacements must give the regexes' output exactly, so they are checked against them
+# on tricky markup and on thousands of generated strings. Since 2026-11-29 the regexes
+# also take end tags that hold more than the name ("</script >"), as browsers do.
+def _strip_html_by_regex(html: str) -> str:
+    flags = re.DOTALL | re.IGNORECASE | re.ASCII
+    text = re.sub(r"<style[^>]*>.*?</style(?=[\t\n\f\r />])[^>]*>", "", html, flags=flags)
+    text = re.sub(r"<script[^>]*>.*?</script(?=[\t\n\f\r />])[^>]*>", "", text, flags=flags)
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"</p>", "\n\n", text, flags=re.IGNORECASE)
     text = re.sub(r"<[^>]+>", "", text)
@@ -256,17 +258,19 @@ def _strip_html_the_old_way(html: str) -> str:
         "",
     ],
 )
-def test_strip_html_gives_the_old_result_on_tricky_markup(html):
-    assert server._strip_html(html) == _strip_html_the_old_way(html)
+def test_strip_html_matches_the_regexes_on_tricky_markup(html):
+    assert server._strip_html(html) == _strip_html_by_regex(html)
 
 
-def test_strip_html_gives_the_old_result_on_generated_markup():
+def test_strip_html_matches_the_regexes_on_generated_markup():
     pieces = ["<", ">", "/", "style", "STYLE", "script", "br", "p", " ", "x", "Κ", "\n"]
     pieces += ["&amp;", "<style>", "</style>", "<script>", "</Script>", "<>", "</p>", "<br/>"]
+    pieces += ["</style ", "</script\n", "</SCRIPT x"]
+    pieces += ["</script-x>", "</style.>", "</style:a>", "</ſcript>", "<ſtyle>"]
     rng = random.Random(20261002)
     for _ in range(5000):
         html = "".join(rng.choice(pieces) for _ in range(rng.randrange(40)))
-        assert server._strip_html(html) == _strip_html_the_old_way(html), html
+        assert server._strip_html(html) == _strip_html_by_regex(html), html
 
 
 @pytest.mark.parametrize(
@@ -286,3 +290,29 @@ def test_strip_html_takes_linear_time_on_unclosed_tags(hostile):
     start = time.perf_counter()
     server._strip_html(hostile)
     assert time.perf_counter() - start < 1.0
+
+
+# REGRESSION GUARD. Browsers end a block at any of these, so its text is never shown.
+# Left in, a sender could put text in the returned body that no reader ever sees.
+@pytest.mark.parametrize("tag", ["script", "style"])
+@pytest.mark.parametrize("end", ["</{} >", "</{}\n>", "</{}\t\n x>", "</{}/>"])
+def test_strip_html_drops_a_block_whose_end_tag_is_not_bare(tag, end):
+    html = f"<p>shown</p><{tag}>hidden</{tag}x>still hidden{end.format(tag.upper())}after"
+    text = server._strip_html(html)
+    assert "hidden" not in text
+    assert "shown" in text and "after" in text
+
+
+@pytest.mark.parametrize("tag", ["script", "style"])
+def test_strip_html_takes_linear_time_on_end_tags_that_never_close(tag):
+    start = time.perf_counter()
+    server._strip_html(f"<{tag}>" * 20_000 + f"</{tag} " * 20_000)
+    assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize("fake", ["</script-x>", "</script.>", "</script:a>", "</ſcript>"])
+def test_strip_html_is_not_ended_by_a_tag_browsers_do_not_accept(fake):
+    html = f"<script>a{fake}hidden</script>shown"
+    assert server._strip_html(html) == "shown"
+    html = html.replace("script", "style").replace("ſcript", "ſtyle")
+    assert server._strip_html(html) == "shown"

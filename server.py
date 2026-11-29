@@ -318,19 +318,26 @@ def _get_text_body(msg: Message) -> str:
 # rescan to the end of the body from every "<style" or "<" that is never
 # closed. The time grew with the square of the body: 8,000 unclosed <style>
 # tags took over a second, so one hostile message stalled every read of it.
-# The two helpers below give exactly the old result in a single pass;
-# tests/test_parsing.py checks them against the old regexes.
+# The two helpers below give the same result in a single pass;
+# tests/test_parsing.py checks them against the regexes. Since 2026-11-29 an end
+# tag may hold more than its name, as in "</script >", because browsers accept it.
+# "</script-x>" ends nothing: HTML ends a tag name only at whitespace, "/" or ">".
+# ASCII, because IGNORECASE alone also takes "ſ" for "s".
 _BLOCK_TAGS = {
-    tag: (re.compile(f"<{tag}", re.IGNORECASE), re.compile(f"</{tag}>", re.IGNORECASE))
+    tag: (
+        re.compile(f"<{tag}", re.IGNORECASE | re.ASCII),
+        re.compile(rf"</{tag}(?=[\t\n\f\r />])", re.IGNORECASE | re.ASCII),
+    )
     for tag in ("style", "script")
 }
 
 
 def _drop_blocks(text: str, tag: str) -> str:
-    """Remove every <tag ...>...</tag> block, case-insensitively, closing at the first </tag>.
+    """Remove every <tag ...>...</tag> block, case-insensitively, closing at the first </tag ...>.
 
-    Returns exactly what the old
-    re.sub(r"<tag[^>]*>.*?</tag>", "", text, flags=DOTALL | IGNORECASE) did.
+    Returns exactly what
+    re.sub("<tag[^>]*>.*?</tag(?=[ws/>])[^>]*>", "", text, flags=DOTALL | IGNORECASE | ASCII)
+    does, where ws is HTML whitespace.
     Once an opening tag has no ">" after it, or no closing tag after that ">",
     no later opening tag can have one either, so the scan stops there instead of
     retrying from each of them.
@@ -342,10 +349,11 @@ def _drop_blocks(text: str, tag: str) -> str:
         if gt < 0:
             break
         end = closing.search(text, gt + 1)
-        if end is None:
+        end_gt = text.find(">", end.end()) if end else -1
+        if end_gt < 0:
             break
         out.append(text[pos : start.start()])
-        pos = end.end()
+        pos = end_gt + 1
     out.append(text[pos:])
     return "".join(out)
 
