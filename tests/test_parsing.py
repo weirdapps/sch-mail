@@ -230,8 +230,9 @@ def test_get_mail_html_body_degrades_on_a_charset_python_cannot_decode(imap):
 # on tricky markup and on thousands of generated strings. Since 2026-11-29 the regexes
 # also take end tags that hold more than the name ("</script >"), as browsers do.
 def _strip_html_by_regex(html: str) -> str:
-    text = re.sub(r"<style[^>]*>.*?</style\b[^>]*>", "", html, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"<script[^>]*>.*?</script\b[^>]*>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    flags = re.DOTALL | re.IGNORECASE | re.ASCII
+    text = re.sub(r"<style[^>]*>.*?</style(?=[\t\n\f\r />])[^>]*>", "", html, flags=flags)
+    text = re.sub(r"<script[^>]*>.*?</script(?=[\t\n\f\r />])[^>]*>", "", text, flags=flags)
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"</p>", "\n\n", text, flags=re.IGNORECASE)
     text = re.sub(r"<[^>]+>", "", text)
@@ -265,6 +266,7 @@ def test_strip_html_matches_the_regexes_on_generated_markup():
     pieces = ["<", ">", "/", "style", "STYLE", "script", "br", "p", " ", "x", "Κ", "\n"]
     pieces += ["&amp;", "<style>", "</style>", "<script>", "</Script>", "<>", "</p>", "<br/>"]
     pieces += ["</style ", "</script\n", "</SCRIPT x"]
+    pieces += ["</script-x>", "</style.>", "</style:a>", "</ſcript>", "<ſtyle>"]
     rng = random.Random(20261002)
     for _ in range(5000):
         html = "".join(rng.choice(pieces) for _ in range(rng.randrange(40)))
@@ -306,3 +308,11 @@ def test_strip_html_takes_linear_time_on_end_tags_that_never_close(tag):
     start = time.perf_counter()
     server._strip_html(f"<{tag}>" * 20_000 + f"</{tag} " * 20_000)
     assert time.perf_counter() - start < 1.0
+
+
+@pytest.mark.parametrize("fake", ["</script-x>", "</script.>", "</script:a>", "</ſcript>"])
+def test_strip_html_is_not_ended_by_a_tag_browsers_do_not_accept(fake):
+    html = f"<script>a{fake}hidden</script>shown"
+    assert server._strip_html(html) == "shown"
+    html = html.replace("script", "style").replace("ſcript", "ſtyle")
+    assert server._strip_html(html) == "shown"

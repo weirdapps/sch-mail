@@ -321,8 +321,13 @@ def _get_text_body(msg: Message) -> str:
 # The two helpers below give the same result in a single pass;
 # tests/test_parsing.py checks them against the regexes. Since 2026-11-29 an end
 # tag may hold more than its name, as in "</script >", because browsers accept it.
+# "</script-x>" ends nothing: HTML ends a tag name only at whitespace, "/" or ">".
+# ASCII, because IGNORECASE alone also takes "ſ" for "s".
 _BLOCK_TAGS = {
-    tag: (re.compile(f"<{tag}", re.IGNORECASE), re.compile(rf"</{tag}\b", re.IGNORECASE))
+    tag: (
+        re.compile(f"<{tag}", re.IGNORECASE | re.ASCII),
+        re.compile(rf"</{tag}(?=[\t\n\f\r />])", re.IGNORECASE | re.ASCII),
+    )
     for tag in ("style", "script")
 }
 
@@ -331,7 +336,8 @@ def _drop_blocks(text: str, tag: str) -> str:
     """Remove every <tag ...>...</tag> block, case-insensitively, closing at the first </tag ...>.
 
     Returns exactly what
-    re.sub(r"<tag[^>]*>.*?</tag\\b[^>]*>", "", text, flags=DOTALL | IGNORECASE) does.
+    re.sub("<tag[^>]*>.*?</tag(?=[ws/>])[^>]*>", "", text, flags=DOTALL | IGNORECASE | ASCII)
+    does, where ws is HTML whitespace.
     Once an opening tag has no ">" after it, or no closing tag after that ">",
     no later opening tag can have one either, so the scan stops there instead of
     retrying from each of them.
